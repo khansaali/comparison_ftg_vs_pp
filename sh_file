@@ -1,0 +1,54 @@
+#!/bin/bash
+# Usage: bash run_one.sh CONTROLLER SPEED REPEAT [MAX_WALL_SECONDS]
+#   CONTROLLER: pp (pure pursuit) | ftgc (Follow the Gap, classic) | ftgd (Follow the Gap, disparity)
+#   example:    bash run_one.sh ftgd 3.0 1 600
+# Start the simulator first (car at the start). Stop with Ctrl+C after 4 laps or when the car is stuck;
+# the run also stops by itself after MAX_WALL_SECONDS (default 900). Results go to results_paper/.
+if [ $# -lt 3 ]; then
+    echo "usage: bash run_one.sh CONTROLLER(pp|ftgc|ftgd) SPEED REPEAT [MAX_WALL_SECONDS]"
+    exit 1
+fi
+C=$1
+V=$2
+R=$3
+MAXW=${4:-900}
+
+case $C in
+    pp)   CMD="ros2 run ftg_racer pure_pursuit --ros-args -p speed:=$V" ;;
+    ftgc) CMD="ros2 run ftg_racer follow_the_gap --ros-args -p mode:=classic -p speed:=$V" ;;
+    ftgd) CMD="ros2 run ftg_racer follow_the_gap --ros-args -p mode:=disparity -p speed:=$V" ;;
+    *) echo "unknown controller '$C' (use pp, ftgc or ftgd)"; exit 1 ;;
+esac
+
+# refuse to start if nodes from an earlier run are still alive (two nodes would both drive the car)
+if pgrep -f "lib/ftg_racer/" > /dev/null; then
+    echo "Nodes from an earlier run are still running:"
+    pgrep -fa "lib/ftg_racer/"
+    echo "Stop them first with:  pkill -f lib/ftg_racer/"
+    exit 1
+fi
+
+LABEL="${C}_v${V}_r${R}"
+OUT=/sim_ws/src/ftg_racer/results_paper
+mkdir -p "$OUT"
+
+set -m    # job control: each node gets its own process group, so Ctrl+C can be passed on cleanly
+
+ros2 run ftg_racer metrics_node --ros-args -p label:=$LABEL -p track:=levine -p out_dir:=$OUT -p start_radius:=2.5 &
+P1=$!
+ros2 run ftg_racer progress_logger --ros-args -p label:=$LABEL -p out:=$OUT/progress.csv &
+P2=$!
+sleep 4    # let the loggers start before the car moves
+echo ">>> starting $LABEL (Ctrl+C to stop and save; automatic stop after $MAXW s)"
+$CMD &
+P3=$!
+
+( sleep "$MAXW"; kill -INT $$ 2>/dev/null ) &
+TIMER=$!
+
+# Ctrl+C or the time limit: send SIGINT to each node's whole process group, then stop the timer
+trap 'echo ">>> stopping..."; for P in $P3 $P2 $P1; do kill -INT -- -$P 2>/dev/null; done; kill -- -$TIMER 2>/dev/null' INT
+wait $P3 $P2 $P1
+wait $P3 $P2 $P1    # second wait: after Ctrl+C, give every node time to save its results and exit
+kill -- -$TIMER 2>/dev/null
+echo ">>> done: $LABEL"
