@@ -1,0 +1,161 @@
+"""Analyse the paper experiments (pure pursuit vs Follow the Gap, classic and disparity).
+
+    ~/wpenv/bin/python paper_analysis.py                      # reads ~/ftg_racer/results_paper
+    ~/wpenv/bin/python paper_analysis.py --dir DIR --laps 4
+
+Input (written by run_one.sh): levine_<label>.csv per run (metrics node) and progress.csv (progress logger),
+with labels like ftgd_v3.0_r2 = controller ftgd, commanded speed 3.0 m/s, repeat 2.
+A run is a success if it reached the required number of laps of progress.
+Output: paper_tables.md, fig_success.png, fig_lap_time.png, fig_clearance.png (in the same folder).
+"""
+import argparse
+import csv
+import glob
+import math
+import os
+import re
+import statistics as st
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+
+NAMES = {'pp': 'Pure pursuit', 'ftgc': 'Follow the Gap, classic', 'ftgd': 'Follow the Gap, disparity'}
+COLORS = {'pp': '#1f77b4', 'ftgc': '#7f7f7f', 'ftgd': '#d62728'}
+LABEL = re.compile(r'^(pp|ftgc|ftgd)_v([0-9.]+)_r(\d+)$')
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--dir', default='~/ftg_racer/results_paper')
+ap.add_argument('--laps', type=float, default=4.0, help='laps of progress that count as a success')
+a = ap.parse_args()
+folder = os.path.expanduser(a.dir)
+
+
+def wilson(k, n, z=1.96):
+    if n == 0:
+        return float('nan'), float('nan')
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return max(0.0, c - h), min(1.0, c + h)
+
+
+# ---- read the data
+progress = {}
+pfile = os.path.join(folder, 'progress.csv')
+if os.path.exists(pfile):
+    for r in csv.DictReader(open(pfile)):
+        progress[r['label']] = float(r['best_progress_laps'])       # the last line per label wins
+
+laps_rows = {}
+for path in glob.glob(os.path.join(folder, '*.csv')):
+    name = os.path.basename(path)
+    if name == 'progress.csv':
+        continue
+    label = name[:-4].split('_', 1)[1] if '_' in name else name[:-4]   # levine_<label>.csv
+    rows = list(csv.DictReader(open(path)))
+    if rows and 'lap_time_sim_s' in rows[0]:
+        laps_rows[label] = rows
+
+runs = []
+for label in sorted(set(progress) | set(laps_rows)):
+    m = LABEL.match(label)
+    if not m:
+        continue
+    ctrl, speed, rep = m.group(1), float(m.group(2)), int(m.group(3))
+    rows = laps_rows.get(label, [])
+    prog = progress.get(label)
+    ok = (prog >= a.laps - 0.1) if prog is not None else (len(rows) >= a.laps)
+    flying = [float(r['lap_time_sim_s']) for r in rows[1:]]            # lap 1 includes the standing start
+    clear = [float(r['min_clearance_m']) for r in rows if r.get('min_clearance_m')]
+    runs.append(dict(ctrl=ctrl, speed=speed, rep=rep, ok=ok, progress=prog,
+                     lap_mean=st.mean(flying) if flying else None, n_fly=len(flying),
+                     clearance=min(clear) if clear else None,
+                     collisions=sum(int(r['collisions']) for r in rows), n_laps=len(rows)))
+if not runs:
+    raise SystemExit(f'No runs found in {folder}. Labels must look like ftgd_v3.0_r1.')
+
+ctrls = [c for c in NAMES if any(r['ctrl'] == c for r in runs)]
+speeds = sorted({r['speed'] for r in runs})
+
+# ---- aggregate
+table = {}
+for c in ctrls:
+    for v in speeds:
+        g = [r for r in runs if r['ctrl'] == c and r['speed'] == v]
+        if not g:
+            continue
+        k = sum(r['ok'] for r in g)
+        lo, hi = wilson(k, len(g))
+        lap_runs = [r['lap_mean'] for r in g if r['ok'] and r['lap_mean'] is not None]
+        clr = [r['clearance'] for r in g if r['clearance'] is not None]
+        laps_total = sum(r['n_laps'] for r in g)
+        table[(c, v)] = dict(
+            n=len(g), k=k, lo=lo, hi=hi, lap_runs=lap_runs,
+            lap_mean=st.mean(lap_runs) if lap_runs else float('nan'),
+            lap_sd=st.stdev(lap_runs) if len(lap_runs) > 1 else float('nan'),
+            clr=clr, clr_mean=st.mean(clr) if clr else float('nan'),
+            coll=sum(r['collisions'] for r in g) / laps_total if laps_total else float('nan'))
+
+lines = ['| controller | speed (m/s) | runs | success | success rate (95% CI) | lap time, mean ± sd over runs (s) '
+         '| mean min clearance (m) | collisions per lap |', '|---|---|---|---|---|---|---|---|']
+for (c, v), t in sorted(table.items(), key=lambda kv: (ctrls.index(kv[0][0]), kv[0][1])):
+    lap = '-' if math.isnan(t['lap_mean']) else (f'{t["lap_mean"]:.2f}' if math.isnan(t['lap_sd'])
+                                                 else f'{t["lap_mean"]:.2f} ± {t["lap_sd"]:.2f}')
+    clr = '-' if math.isnan(t['clr_mean']) else f'{t["clr_mean"]:.2f}'
+    coll = '-' if math.isnan(t['coll']) else f'{t["coll"]:.2f}'
+    lines.append(f'| {NAMES[c]} | {v:.1f} | {t["n"]} | {t["k"]} | {t["k"] / t["n"]:.0%} '
+                 f'({t["lo"]:.0%} to {t["hi"]:.0%}) | {lap} | {clr} | {coll} |')
+text = '\n'.join(lines)
+print(text)
+open(os.path.join(folder, 'paper_tables.md'), 'w').write(text + '\n')
+
+
+# ---- figures
+def finish(fig, ax, ylabel, name):
+    ax.set_xlabel('commanded speed (m/s)')
+    ax.set_ylabel(ylabel)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.savefig(os.path.join(folder, name), dpi=140, bbox_inches='tight')
+    plt.close(fig)
+
+
+fig, ax = plt.subplots(figsize=(6, 4))
+w = 0.8 / max(len(ctrls), 1) * 0.5
+for i, c in enumerate(ctrls):
+    xs, ys, lo, hi = [], [], [], []
+    for v in speeds:
+        t = table.get((c, v))
+        if t:
+            xs.append(v + (i - (len(ctrls) - 1) / 2) * 0.08)
+            ys.append(t['k'] / t['n'])
+            lo.append(t['k'] / t['n'] - t['lo'])
+            hi.append(t['hi'] - t['k'] / t['n'])
+    ax.errorbar(xs, ys, yerr=[lo, hi], fmt='o', color=COLORS[c], capsize=3, label=NAMES[c])
+ax.set_ylim(-0.05, 1.05)
+finish(fig, ax, f'runs reaching {a.laps:.0f} laps (95% CI)', 'fig_success.png')
+
+fig, ax = plt.subplots(figsize=(6, 4))
+for c in ctrls:
+    xs = [v for v in speeds if (c, v) in table and table[(c, v)]['lap_runs']]
+    means = [table[(c, v)]['lap_mean'] for v in xs]
+    sds = [0 if math.isnan(table[(c, v)]['lap_sd']) else table[(c, v)]['lap_sd'] for v in xs]
+    if xs:
+        ax.errorbar(xs, means, yerr=sds, fmt='-o', color=COLORS[c], capsize=3, label=NAMES[c])
+        for v in xs:
+            ax.plot([v] * len(table[(c, v)]['lap_runs']), table[(c, v)]['lap_runs'], '.', color=COLORS[c], alpha=0.4)
+finish(fig, ax, 'lap time (s, simulation time, laps 2+)', 'fig_lap_time.png')
+
+fig, ax = plt.subplots(figsize=(6, 4))
+for i, c in enumerate(ctrls):
+    for v in speeds:
+        t = table.get((c, v))
+        if t and t['clr']:
+            ax.plot([v + (i - (len(ctrls) - 1) / 2) * 0.08] * len(t['clr']), t['clr'], '.', color=COLORS[c], alpha=0.5)
+    xs = [v for v in speeds if (c, v) in table and table[(c, v)]['clr']]
+    ax.plot(xs, [table[(c, v)]['clr_mean'] for v in xs], '-', color=COLORS[c], label=NAMES[c])
+ax.axhline(0.2, ls=':', color='k', lw=0.8)
+finish(fig, ax, 'minimum lidar range per run (m); dotted = collision threshold', 'fig_clearance.png')
+print(f'\nsaved paper_tables.md, fig_success.png, fig_lap_time.png, fig_clearance.png in {folder}')
