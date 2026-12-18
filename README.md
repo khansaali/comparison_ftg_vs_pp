@@ -1,5 +1,3 @@
-# comparison_ftg_vs_pp
-pure pursuit vs follow the gap
 # Pure Pursuit vs. Follow-the-Gap for Autonomous Racing
 
 [![ROS 2](https://img.shields.io/badge/ROS-2-blue)](https://www.ros.org/)
@@ -104,4 +102,111 @@ These observations are specific to the tested simulation, vehicle configuration,
 ```text
 comparison_ftg_vs_pp/
 ├── ftg/                  # Follow-the-Gap controller
-├
+├── pp/                   # Pure Pursuit controller
+├── paper_analysis        # Experimental analysis script
+├── paper_tables.md       # Results summary
+├── fig_success.png       # Success rate plot
+├── fig_lap_time.png      # Lap time plot
+├── fig_clearance.png     # Clearance plot
+├── progress.csv          # Recorded progress data
+├── sh_file               # Experiment launcher
+└── README.md
+```
+
+## Analysis Script
+
+The analysis script processes experimental CSV files and generates summary tables and figures.
+
+### Dependencies
+
+```bash
+pip install matplotlib
+```
+
+Python standard libraries used include:
+
+- `argparse`
+- `csv`
+- `glob`
+- `math`
+- `os`
+- `re`
+- `statistics`
+
+### Run Analysis
+
+```bash
+python3 paper_analysis --dir ./results_paper --laps 4
+```
+
+Or use the default directory configured in the script:
+
+```bash
+python3 paper_analysis
+```
+
+The script generates:
+
+- `paper_tables.md`
+- `fig_success.png`
+- `fig_lap_time.png`
+- `fig_clearance.png`
+
+## Experimental Data Format
+
+Run labels follow the format:
+
+```text
+pp_v6.0_r1
+ftgc_v3.0_r1
+ftgd_v3.0_r1
+```
+
+Where:
+
+- `pp` = Pure Pursuit
+- `ftgc` = Classic Follow-the-Gap
+- `ftgd` = Follow-the-Gap with Disparity Extension
+- `vX.X` = Commanded speed
+- `rN` = Repetition number
+
+The analysis script reads per-run metric CSV files and a `progress.csv` file to determine run completion and calculate performance statistics.
+
+## Reproducibility
+
+The repository includes controller implementations, experiment scripts, recorded progress data, and an analysis pipeline to support reproducibility and further investigation.
+
+For rigorous controller comparisons, identical track conditions, vehicle parameters, and evaluation criteria should be maintained across methods.
+
+## Research Applications
+
+This project provides a foundation for further investigation into:
+
+- Reactive vs. geometric navigation strategies
+- Autonomous racing controller robustness
+- Speed-dependent navigation performance
+- LiDAR-based local planning
+- Controller parameter optimization
+- Safety and performance trade-offs in autonomous vehicles
+
+## Author
+
+**Khansa Ali**
+
+MSc Electrical Engineering | Robotics | Autonomous Systems
+
+GitHub: [@khansaali](https://github.com/khansaali)
+
+## Citation
+
+If you use this repository in your research, please cite the repository using its citation metadata:
+
+[ Citation.cff](Citation.cff)
+
+## License
+
+Please refer to the repository license for terms of use.
+
+---
+
+*This repository accompanies ongoing research into autonomous vehicle navigation and controller performance evaluation.*
